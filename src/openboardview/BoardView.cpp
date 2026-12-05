@@ -810,7 +810,7 @@ void BoardView::SearchComponent(void) {
 			    ImGui::InputText(searchLabel.c_str(),
 			                     m_search[i],
 			                     128,
-			                     ImGuiInputTextFlags_CharsNoBlank | (m_search[0] ? ImGuiInputTextFlags_AutoSelectAll : 0));
+			                     ImGuiInputTextFlags_CharsNoBlank | (m_search[i][0] && m_search[i][0] != '\0' ? ImGuiInputTextFlags_AutoSelectAll : 0));
 			if (textNonEmpty && !hasResults) ImGui::PopStyleColor();
 			if (ImGui::IsItemActivated()) {
 				// user activates another column
