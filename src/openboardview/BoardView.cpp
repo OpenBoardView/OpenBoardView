@@ -2492,17 +2492,15 @@ inline void BoardView::DrawParts(ImDrawList *draw) {
 				continue;
 			}
 
+			// scale box around pins as a fallback, else either use polygon or convex
+			// hull for better shape fidelity
+			min_x = part->pins.front()->position.x;
+			min_y = part->pins.front()->position.y;
+			max_x = min_x;
+			max_y = min_y;
+
 			for (auto &pin : part->pins) {
 				pincount++;
-
-				// scale box around pins as a fallback, else either use polygon or convex
-				// hull for better shape fidelity
-				if (pincount == 1) {
-					min_x = pin->position.x;
-					min_y = pin->position.y;
-					max_x = min_x;
-					max_y = min_y;
-				}
 
 				pva.push_back({pin->position.x, pin->position.y});
 
