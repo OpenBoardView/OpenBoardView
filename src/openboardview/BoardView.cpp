@@ -9,6 +9,7 @@
 #include <climits>
 #include <memory>
 #include <cstdio>
+#include <type_traits>
 #ifdef ENABLE_SDL2
 #include <SDL.h>
 #endif
@@ -3167,7 +3168,11 @@ void BoardView::DrawBoard() {
 
 	ImDrawList *draw = ImGui::GetWindowDrawList();
 	if (!m_needsRedraw) {
-		memcpy(draw, m_cachedDrawList, sizeof(ImDrawList));
+		// static_assert(std::is_trivially_copyable_v<ImDrawList>); // Now it's a fail.
+		// std::memcpy cannot be used for the objects of types that are not trivially-copyable,
+		// the assignment-operator must be used instead.
+		*draw = m_cachedDrawList;
+		static_assert(std::is_trivially_copyable_v<ImDrawCmd>);
 		memcpy(draw->CmdBuffer.Data, m_cachedDrawCommands.Data, m_cachedDrawCommands.Size);
 		return;
 	}
@@ -3191,7 +3196,7 @@ void BoardView::DrawBoard() {
 	draw->ChannelsMerge();
 
 	// Copy the new draw list and cmd buffer:
-	memcpy(m_cachedDrawList, draw, sizeof(ImDrawList));
+	m_cachedDrawList = *draw;
 	int cmds_size = draw->CmdBuffer.size() * sizeof(ImDrawCmd);
 	m_cachedDrawCommands.resize(cmds_size);
 	memcpy(m_cachedDrawCommands.Data, draw->CmdBuffer.Data, cmds_size);

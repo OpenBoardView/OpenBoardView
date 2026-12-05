@@ -129,7 +129,7 @@ struct BoardView {
 	//	vector<Net *> m_netHiglighted;
 	SharedVector<Pin> m_pinHighlighted;
 	SharedVector<Component> m_partHighlighted;
-	char m_cachedDrawList[sizeof(ImDrawList)];
+	ImDrawList m_cachedDrawList{nullptr}; // Should it be initialized with nullptr?
 	ImVector<char> m_cachedDrawCommands;
 	SharedVector<Net> m_nets;
 	int m_active_search_column = 0;
