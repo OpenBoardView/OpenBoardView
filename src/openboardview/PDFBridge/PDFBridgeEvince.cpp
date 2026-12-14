@@ -65,18 +65,6 @@ void PDFBridgeEvince::OpenDocument(const PDFFile &pdfFile) {
 		return;
 	}
 
-	daemonProxy = g_dbus_proxy_new_sync(dbusConnection, G_DBUS_PROXY_FLAGS_NONE, NULL, "org.gnome.evince.Daemon", "/org/gnome/evince/Daemon", "org.gnome.evince.Daemon", NULL, &error);
-	if (!daemonProxy) {
-		if (error) {
-			SDL_LogError(SDL_LOG_CATEGORY_ERROR, "PDFBridgeEvince daemonProxy error: %s", error->message);
-			g_error_free(error);
-			error = nullptr;
-		} else {
-			SDL_LogError(SDL_LOG_CATEGORY_ERROR, "PDFBridgeEvince daemonProxy error");
-		}
-		return;
-	}
-
 	std::string canonical_path = filesystem::canonical(pdfPath).string();
 
 	GFile *gfile = g_file_new_for_path(canonical_path.c_str());
@@ -85,8 +73,44 @@ void PDFBridgeEvince::OpenDocument(const PDFFile &pdfFile) {
 
 	SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "PDFBridgeEvince FindDocument: %s", uri);
 
-	GVariant *owner = g_dbus_proxy_call_sync(daemonProxy, "FindDocument", g_variant_new("(sb)", uri, true), G_DBUS_CALL_FLAGS_NONE, 10000/*10 seconds timeout*/, NULL, &error);
-	if (!owner) {
+	// Evince 48+ renamed its D-Bus bus name, object paths, and interfaces from
+	// lowercase "evince" to capitalized "Evince". Try the current name first and
+	// fall back to the legacy name for older installations.
+	struct EvinceDBusNames {
+		const char *daemonName;
+		const char *daemonPath;
+		const char *windowPath;
+		const char *windowInterface;
+	};
+	static const EvinceDBusNames kEndpoints[] = {
+	    {"org.gnome.Evince.Daemon", "/org/gnome/Evince/Daemon", "/org/gnome/Evince/Window/0", "org.gnome.Evince.Window"},
+	    {"org.gnome.evince.Daemon", "/org/gnome/evince/Daemon", "/org/gnome/evince/Window/0", "org.gnome.evince.Window"},
+	};
+
+	const EvinceDBusNames *activeEndpoint = nullptr;
+	GVariant *owner = nullptr;
+	for (const auto &ep : kEndpoints) {
+		g_clear_object(&daemonProxy);
+		if (error) {
+			g_error_free(error);
+			error = nullptr;
+		}
+		daemonProxy = g_dbus_proxy_new_sync(dbusConnection, G_DBUS_PROXY_FLAGS_NONE, NULL, ep.daemonName, ep.daemonPath, ep.daemonName, NULL, &error);
+		if (!daemonProxy) {
+			continue;
+		}
+		owner = g_dbus_proxy_call_sync(daemonProxy, "FindDocument", g_variant_new("(sb)", uri, true), G_DBUS_CALL_FLAGS_NONE, 10000/*10 seconds timeout*/, NULL, &error);
+		if (owner) {
+			activeEndpoint = &ep;
+			break;
+		}
+	}
+
+	g_free(uri);
+	uri = nullptr;
+
+	if (!owner || !activeEndpoint) {
+		g_clear_object(&daemonProxy);
 		if (error) {
 			SDL_LogError(SDL_LOG_CATEGORY_ERROR, "PDFBridgeEvince FindDocument error: %s", error->message);
 			g_error_free(error);
@@ -97,12 +121,7 @@ void PDFBridgeEvince::OpenDocument(const PDFFile &pdfFile) {
 		return;
 	}
 
-	g_free(uri);
-	uri = nullptr;
-
 	const gchar *ownerStr;
-	//= g_variant_get_string(owner, NULL);
-	//const gchar *ownerStr = g_variant_get_type_string(owner);
 	g_variant_get(owner, "(s)", &ownerStr);
 
 	if (ownerStr[0] == '\0') {
@@ -113,7 +132,8 @@ void PDFBridgeEvince::OpenDocument(const PDFFile &pdfFile) {
 
 	SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "PDFBridgeEvince FindDocument owner: %s", ownerStr);
 
-	windowProxy = g_dbus_proxy_new_sync(dbusConnection, G_DBUS_PROXY_FLAGS_NONE, NULL, ownerStr, "/org/gnome/evince/Window/0", "org.gnome.evince.Window", NULL, &error);
+	g_clear_object(&windowProxy);
+	windowProxy = g_dbus_proxy_new_sync(dbusConnection, G_DBUS_PROXY_FLAGS_NONE, NULL, ownerStr, activeEndpoint->windowPath, activeEndpoint->windowInterface, NULL, &error);
 	if (!windowProxy) {
 		if (error) {
 			SDL_LogError(SDL_LOG_CATEGORY_ERROR, "PDFBridgeEvince windowProxy error: %s", error->message);
