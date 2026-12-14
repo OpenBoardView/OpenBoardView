@@ -98,17 +98,36 @@ execute_process(
 	WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
 )
 
+set(IMGUI_PATCHED_DIR "${CMAKE_CURRENT_BINARY_DIR}/imgui_patched")
+file(MAKE_DIRECTORY "${IMGUI_PATCHED_DIR}")
+
 # workaround for OpenGL include for OpenGL2, need to be glad rather than gl itself
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl2.cpp" input)
 string(REPLACE "OpenGL/gl.h" "glad/gl.h" input "${input}")
 string(REPLACE "GL/gl.h" "glad/gl.h" input "${input}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl2.cpp" "${input}")
+set(IMGUI_GL2_PATCHED "${IMGUI_PATCHED_DIR}/imgui_impl_opengl2.cpp")
+if(EXISTS "${IMGUI_GL2_PATCHED}")
+	file(READ "${IMGUI_GL2_PATCHED}" existing)
+else()
+	set(existing "")
+endif()
+if(NOT "${input}" STREQUAL "${existing}")
+	file(WRITE "${IMGUI_GL2_PATCHED}" "${input}")
+endif()
 
 # workaround for OpenGLES includes, need to be glad rather than gles itself
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl3.cpp" input)
 string(REPLACE "GLES2/gl2.h" "glad/gles.h" input "${input}")
 string(REPLACE "GLES3/gl3.h" "glad/gles.h" input "${input}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_opengl3.cpp" "${input}")
+set(IMGUI_GL3_PATCHED "${IMGUI_PATCHED_DIR}/imgui_impl_opengl3.cpp")
+if(EXISTS "${IMGUI_GL3_PATCHED}")
+	file(READ "${IMGUI_GL3_PATCHED}" existing)
+else()
+	set(existing "")
+endif()
+if(NOT "${input}" STREQUAL "${existing}")
+	file(WRITE "${IMGUI_GL3_PATCHED}" "${input}")
+endif()
 
 set(SOURCES
 	imgui/imgui.cpp
@@ -121,12 +140,12 @@ set(SOURCES
 
 if(ENABLE_GL1)
 	LIST(APPEND SOURCES
-		imgui/backends/imgui_impl_opengl2.cpp
+		"${IMGUI_GL2_PATCHED}"
 	)
 endif()
 if(ENABLE_GL3)
 	LIST(APPEND SOURCES
-		imgui/backends/imgui_impl_opengl3.cpp
+		"${IMGUI_GL3_PATCHED}"
 	)
 endif()
 
@@ -139,6 +158,7 @@ if(ENABLE_GLES2)
 endif()
 target_include_directories(imgui PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}/imgui
+	${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends
 	${CMAKE_CURRENT_SOURCE_DIR}/imgui/examples
 	${CMAKE_CURRENT_SOURCE_DIR}/imgui/misc/cpp
 )
