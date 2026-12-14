@@ -214,6 +214,28 @@ struct Component : BoardElement {
 	std::vector<const std::string *> searchableStringDetails() const;
 };
 
+struct TraceSegment {
+	Point p1;
+	Point p2;
+	float width = 5.0f;
+	Net *net    = nullptr;
+};
+
+struct CopperVia {
+	Point pos;
+	float radius = 5.0f;
+	Net *net     = nullptr;
+};
+
+struct CopperLayer {
+	std::string name;
+	uint32_t color = 0x8800AA00;
+	bool is_top    = false;
+	bool is_bottom = false;
+	bool visible   = true;
+	std::vector<TraceSegment> traces;
+};
+
 class Board {
   public:
 	enum EBoardType { kBoardTypeUnknown = 0, kBoardTypeBRD = 0x01, kBoardTypeBDV = 0x02 };
@@ -225,6 +247,8 @@ class Board {
 	virtual SharedVector<Pin> &Pins()                               = 0;
 	virtual SharedVector<Point> &OutlinePoints()                    = 0;
 	virtual std::vector<std::pair<Point, Point>> &OutlineSegments() = 0;
+	virtual std::vector<CopperLayer> &CopperLayers()                = 0;
+	virtual std::vector<CopperVia> &Vias()                          = 0;
 
 	EBoardType BoardType() {
 		return kBoardTypeUnknown;

@@ -268,6 +268,52 @@ void BoardView::ShowInfoPane(void) {
 		if (ImGui::Checkbox("Select all parts on net", &config.infoPanelSelectPartsOnNet)) {
 			obvconfig.WriteBool("infoPanelSelectPartsOnNet", config.infoPanelSelectPartsOnNet);
 		}
+
+		auto &copperLayers = m_board->CopperLayers();
+		auto &vias         = m_board->Vias();
+		if (!copperLayers.empty() || !vias.empty()) {
+			ImGui::Separator();
+			if (ImGui::CollapsingHeader("Copper Layers", ImGuiTreeNodeFlags_DefaultOpen)) {
+				if (ImGui::Checkbox("Show traces", &m_showCopperTraces)) m_needsRedraw = true;
+				if (!vias.empty()) {
+					ImGui::SameLine();
+					if (ImGui::Checkbox("Vias", &m_showVias)) m_needsRedraw = true;
+				}
+				if (ImGui::Checkbox("Highlight net on all layers", &m_highlightTracesAllLayers)) m_needsRedraw = true;
+				if (m_netSelected) {
+					ImGui::TextWrapped("Selected trace net: %s", m_netSelected->name.c_str());
+				}
+
+				if (!copperLayers.empty()) {
+					if (ImGui::SmallButton("All")) {
+						for (auto &layer : copperLayers) layer.visible = true;
+						m_needsRedraw = true;
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton("Top/Bot")) {
+						for (auto &layer : copperLayers) layer.visible = (layer.is_top || layer.is_bottom);
+						m_needsRedraw = true;
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton("None")) {
+						for (auto &layer : copperLayers) layer.visible = false;
+						m_needsRedraw = true;
+					}
+
+					for (size_t i = 0; i < copperLayers.size(); ++i) {
+						auto &layer = copperLayers[i];
+						ImVec4 swatch = ImGui::ColorConvertU32ToFloat4(layer.color | 0xFF000000u);
+						ImGui::PushID(static_cast<int>(i));
+						ImGui::ColorButton("##col", swatch, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+						ImGui::SameLine();
+						char label[128];
+						snprintf(label, sizeof(label), "%s (%zu)", layer.name.c_str(), layer.traces.size());
+						if (ImGui::Checkbox(label, &layer.visible)) m_needsRedraw = true;
+						ImGui::PopID();
+					}
+				}
+			}
+		}
 	} else {
 		ImGui::Text("No board currently loaded.");
 	}
@@ -873,6 +919,7 @@ void BoardView::ResetSearch() {
 
 void BoardView::ClearAllHighlights(void) {
 	m_pinSelected = nullptr;
+	m_netSelected = nullptr;
 	FindNet("");
 	FindComponent("");
 	ResetSearch();
@@ -1456,6 +1503,7 @@ void BoardView::HandleInput() {
 
 					m_pinSelected = selection;
 					if (m_pinSelected) {
+						m_netSelected = nullptr;
 						if (!io.KeyCtrl) {
 							for (auto p : m_board->Components()) {
 								p->visualmode = p->CVMNormal;
@@ -1468,89 +1516,84 @@ void BoardView::HandleInput() {
 					}
 
 					if (m_pinSelected == nullptr) {
-						bool any_hits = false;
-
-						for (auto &part : m_board->Components()) {
-							int hit = 0;
-							//							auto p_part = part.get();
-
-							if (!BoardElementIsVisible(part)) continue;
-
-							// Work out if the point is inside the hull
-							{
-								auto poly = part->outline;
-
-								for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-									if (((poly[i].y > pos.y) != (poly[j].y > pos.y)) &&
-									    (pos.x <
-									     (poly[j].x - poly[i].x) * (pos.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x))
-										hit ^= 1;
+						const Net *hitTraceNet = FindTraceNetAt(io.MousePos);
+						if (hitTraceNet != nullptr) {
+							if (!io.KeyCtrl) {
+								for (auto &part : m_board->Components()) {
+									part->visualmode = part->CVMNormal;
 								}
+								m_partHighlighted.clear();
+								m_pinHighlighted.clear();
 							}
+							m_netSelected = hitTraceNet;
+							FindNet(hitTraceNet->name.c_str());
+						} else {
+							m_netSelected = nullptr;
+							bool any_hits = false;
 
-							if (hit) {
-								any_hits = true;
-
-								bool partInList = contains(part, m_partHighlighted);
-
-								/*
-								 * If the CTRL key isn't held down, then we have to
-								 * flush any existing highlighted parts
-								 */
-								if (io.KeyCtrl) {
-									if (!partInList) {
-										m_partHighlighted.push_back(part);
-										part->visualmode = part->CVMSelected;
-									} else {
-										remove(part, m_partHighlighted);
-										part->visualmode = part->CVMNormal;
-									}
-
-								} else {
-									for (auto p : m_board->Components()) {
-										p->visualmode = p->CVMNormal;
-									}
-									m_partHighlighted.resize(0);
-									m_pinHighlighted.resize(0);
-									if (!partInList) {
-										m_partHighlighted.push_back(part);
-										part->visualmode = part->CVMSelected;
-									}
-								}
-
-								/*
-								 * If this part has a non-selected visual mode (normal)
-								 * AND it's not in the existing part list, then add it
-								 */
-								/*
-								if (part->visualmode == part->CVMNormal) {
-								    if (!partInList) {
-								        m_partHighlighted.push_back(p_part);
-								    }
-								}
-
-								part->visualmode++;
-								part->visualmode %= part->CVMModeCount;
-
-								if (part->visualmode == part->CVMNormal) {
-								    remove(*part, m_partHighlighted);
-								}
-								*/
-							} // if hit
-						}     // for each part on the board
-
-						/*
-						 * If we aren't holding down CTRL and we click to a
-						 * non pin, non part area, then we clear everything
-						 */
-						if ((!any_hits) && (!io.KeyCtrl)) {
 							for (auto &part : m_board->Components()) {
-								//								auto p        = part.get();
-								part->visualmode = part->CVMNormal;
-							}
-							m_partHighlighted.clear();
-						}
+								int hit = 0;
+								//							auto p_part = part.get();
 
+								if (!BoardElementIsVisible(part)) continue;
+
+								// Work out if the point is inside the hull
+								{
+									auto poly = part->outline;
+
+									for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+										if (((poly[i].y > pos.y) != (poly[j].y > pos.y)) &&
+										    (pos.x <
+										     (poly[j].x - poly[i].x) * (pos.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x))
+											hit ^= 1;
+									}
+								}
+
+								if (hit) {
+									any_hits = true;
+
+									bool partInList = contains(part, m_partHighlighted);
+
+									/*
+									 * If the CTRL key isn't held down, then we have to
+									 * flush any existing highlighted parts
+									 */
+									if (io.KeyCtrl) {
+										if (!partInList) {
+											m_partHighlighted.push_back(part);
+											part->visualmode = part->CVMSelected;
+										} else {
+											remove(part, m_partHighlighted);
+											part->visualmode = part->CVMNormal;
+										}
+
+									} else {
+										for (auto p : m_board->Components()) {
+											p->visualmode = p->CVMNormal;
+										}
+										m_partHighlighted.resize(0);
+										m_pinHighlighted.resize(0);
+										if (!partInList) {
+											m_partHighlighted.push_back(part);
+											part->visualmode = part->CVMSelected;
+										}
+									}
+								} // if hit
+							}     // for each part on the board
+
+							/*
+							 * If we aren't holding down CTRL and we click to a
+							 * non pin, non part area, then we clear everything
+							 */
+							if ((!any_hits) && (!io.KeyCtrl)) {
+								for (auto &part : m_board->Components()) {
+									//								auto p        = part.get();
+									part->visualmode = part->CVMNormal;
+								}
+								m_partHighlighted.clear();
+								m_pinHighlighted.clear();
+							}
+						}
 					} // if a pin wasn't selected
 
 				} else {
@@ -3165,6 +3208,153 @@ void BoardView::DrawSelectedPins(ImDrawList *draw) {
 	}
 }
 
+const Net *BoardView::FindTraceNetAt(const ImVec2 &screenPos) {
+	if (!m_board) return nullptr;
+	const Net *bestNet = nullptr;
+	float bestDistSq   = 1e30f;
+
+	if (m_showVias) {
+		for (const auto &via : m_board->Vias()) {
+			if (!via.net || via.net->name == "UNCONNECTED") continue;
+			ImVec2 c  = CoordToScreen(via.pos.x, via.pos.y);
+			float dx  = screenPos.x - c.x;
+			float dy  = screenPos.y - c.y;
+			float r   = std::max(6.0f, via.radius * m_scale + 3.0f);
+			float dSq = dx * dx + dy * dy;
+			if (dSq <= r * r && dSq < bestDistSq) {
+				bestDistSq = dSq;
+				bestNet    = via.net;
+			}
+		}
+	}
+
+	if (m_showCopperTraces) {
+		for (const auto &layer : m_board->CopperLayers()) {
+			if (!layer.visible) continue;
+			for (const auto &seg : layer.traces) {
+				if (!seg.net || seg.net->name == "UNCONNECTED") continue;
+				ImVec2 a    = CoordToScreen(seg.p1.x, seg.p1.y);
+				ImVec2 b    = CoordToScreen(seg.p2.x, seg.p2.y);
+				float thresh = std::max(5.0f, seg.width * m_scale * 0.5f + 3.0f);
+				// Quick bounding-box reject
+				if (screenPos.x < std::min(a.x, b.x) - thresh || screenPos.x > std::max(a.x, b.x) + thresh ||
+				    screenPos.y < std::min(a.y, b.y) - thresh || screenPos.y > std::max(a.y, b.y) + thresh) {
+					continue;
+				}
+				float vx  = b.x - a.x;
+				float vy  = b.y - a.y;
+				float lenSq = vx * vx + vy * vy;
+				float t   = (lenSq > 1e-6f) ? ((screenPos.x - a.x) * vx + (screenPos.y - a.y) * vy) / lenSq : 0.0f;
+				t         = std::max(0.0f, std::min(1.0f, t));
+				float px  = a.x + t * vx;
+				float py  = a.y + t * vy;
+				float dx  = screenPos.x - px;
+				float dy  = screenPos.y - py;
+				float dSq = dx * dx + dy * dy;
+				if (dSq <= thresh * thresh && dSq < bestDistSq) {
+					bestDistSq = dSq;
+					bestNet    = seg.net;
+				}
+			}
+		}
+	}
+
+	return bestNet;
+}
+
+void BoardView::DrawCopperTraces(ImDrawList *draw) {
+	if (!m_board) return;
+	const auto &layers = m_board->CopperLayers();
+	const auto &vias   = m_board->Vias();
+	if (layers.empty() && vias.empty()) return;
+
+	draw->ChannelsSetCurrent(kChannelTraces);
+
+	// Determine active highlighted net (from clicked pin, clicked trace, or Net List/Search selection).
+	const Net *selectedNet = m_netSelected;
+	if (!selectedNet && m_pinSelected && m_pinSelected->net && m_pinSelected->net->name != "UNCONNECTED") {
+		selectedNet = m_pinSelected->net;
+	} else if (!selectedNet && !m_pinHighlighted.empty() && m_pinHighlighted[0]->net &&
+	           m_pinHighlighted[0]->net->name != "UNCONNECTED") {
+		const Net *candidate = m_pinHighlighted[0]->net;
+		bool singleNet       = true;
+		for (const auto &p : m_pinHighlighted) {
+			if (p->net != candidate) {
+				singleNet = false;
+				break;
+			}
+		}
+		if (singleNet) selectedNet = candidate;
+	}
+
+	const float minX = -20.0f;
+	const float maxX = m_board_surface.x + 20.0f;
+	const float minY = m_menu_height - 20.0f;
+	const float maxY = m_menu_height + m_board_surface.y + 20.0f;
+
+	auto segVisible = [&](const ImVec2 &a, const ImVec2 &b) {
+		if ((a.x < minX && b.x < minX) || (a.x > maxX && b.x > maxX)) return false;
+		if ((a.y < minY && b.y < minY) || (a.y > maxY && b.y > maxY)) return false;
+		return true;
+	};
+
+	// Pass 1: normal copper traces on visible layers.
+	if (m_showCopperTraces) {
+		for (const auto &layer : layers) {
+			if (!layer.visible) continue;
+			const uint32_t col = layer.color;
+			for (const auto &seg : layer.traces) {
+				if (selectedNet && seg.net == selectedNet) continue;
+				ImVec2 p1 = CoordToScreen(seg.p1.x, seg.p1.y);
+				ImVec2 p2 = CoordToScreen(seg.p2.x, seg.p2.y);
+				if (!segVisible(p1, p2)) continue;
+				float thickness = std::max(1.0f, seg.width * m_scale);
+				draw->AddLine(p1, p2, col, thickness);
+			}
+		}
+	}
+
+	// Pass 2: vias.
+	if (m_showVias) {
+		const uint32_t viaCol = 0x88BBBBBBu;
+		for (const auto &via : vias) {
+			if (selectedNet && via.net == selectedNet) continue;
+			float r = via.radius * m_scale;
+			if (r < 0.75f) continue;
+			ImVec2 c = CoordToScreen(via.pos.x, via.pos.y);
+			if (c.x < minX || c.x > maxX || c.y < minY || c.y > maxY) continue;
+			draw->AddCircle(c, std::max(1.5f, r), viaCol, 8, 1.0f);
+		}
+	}
+
+	// Pass 3: highlighted net traces and vias drawn on top for clarity.
+	if (selectedNet) {
+		const uint32_t hlCol = (m_colors.pinSameNetColor | 0xFF000000u);
+		if (m_showCopperTraces || m_highlightTracesAllLayers) {
+			for (const auto &layer : layers) {
+				if (!m_highlightTracesAllLayers && !layer.visible) continue;
+				for (const auto &seg : layer.traces) {
+					if (seg.net != selectedNet) continue;
+					ImVec2 p1 = CoordToScreen(seg.p1.x, seg.p1.y);
+					ImVec2 p2 = CoordToScreen(seg.p2.x, seg.p2.y);
+					if (!segVisible(p1, p2)) continue;
+					float thickness = std::max(2.0f, seg.width * m_scale * 1.25f);
+					draw->AddLine(p1, p2, hlCol, thickness);
+				}
+			}
+		}
+		if (m_showVias || m_highlightTracesAllLayers) {
+			for (const auto &via : vias) {
+				if (via.net != selectedNet) continue;
+				ImVec2 c = CoordToScreen(via.pos.x, via.pos.y);
+				if (c.x < minX || c.x > maxX || c.y < minY || c.y > maxY) continue;
+				float r = std::max(2.5f, via.radius * m_scale);
+				draw->AddCircleFilled(c, r, hlCol, 12);
+			}
+		}
+	}
+}
+
 void BoardView::DrawBoard() {
 	if (!m_file || !m_board) return;
 
@@ -3183,6 +3373,7 @@ void BoardView::DrawBoard() {
 	// OutlineGenerateFill();
 	//	DrawFill(draw);
 	OutlineGenFillDraw(draw, config.boardFillSpacing, 1);
+	DrawCopperTraces(draw);
 	DrawOutline(draw);
 	DrawParts(draw);
 	//	DrawSelectedPins(draw);
@@ -3233,6 +3424,7 @@ void BoardView::CenterView(void) {
 }
 
 void BoardView::LoadBoard(BRDFileBase *file) {
+	m_netSelected = nullptr;
 	delete m_board;
 
 	// Check board outline (format) point count.

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -61,6 +62,13 @@ class Cursor {
 
 	int32_t readS32() {
 		return static_cast<int32_t>(readU32());
+	}
+
+	float readFloat() {
+		uint32_t bits = readU32();
+		float v       = 0.0f;
+		std::memcpy(&v, &bits, sizeof(v));
+		return v;
 	}
 
 	Vec2 readVec2() {
@@ -126,7 +134,29 @@ inline BRDPoint toPoint(Vec2 v) {
 // Layer type enum values in the TVW stream.
 constexpr uint32_t kLayerTop    = 1;
 constexpr uint32_t kLayerBottom = 2;
+constexpr uint32_t kLayerSignal = 3;
+constexpr uint32_t kLayerPlane  = 4;
+constexpr uint32_t kLayerDrill  = 11;
 constexpr uint32_t kLayerRoul   = 12;
+
+bool isCopperLayerType(uint32_t layerType) {
+	return layerType == kLayerTop || layerType == kLayerBottom || layerType == kLayerSignal || layerType == kLayerPlane;
+}
+
+uint32_t defaultLayerColor(uint32_t layerType, size_t innerIndex) {
+	// ImGui ABGR format (alpha = 0x99 for readable layering under parts/pins).
+	if (layerType == kLayerTop) return 0x994466E0u;    // copper red-orange
+	if (layerType == kLayerBottom) return 0x99E08844u; // cool blue
+	static const uint32_t kInnerPalette[] = {
+	    0x9944C866u, // green
+	    0x99C8C844u, // cyan
+	    0x9944B8E0u, // amber
+	    0x99C866C8u, // magenta
+	    0x9988C844u, // teal
+	    0x99E088B8u, // lavender
+	};
+	return kInnerPalette[innerIndex % (sizeof(kInnerPalette) / sizeof(kInnerPalette[0]))];
+}
 
 // Object type enum values in the TVW stream.
 constexpr uint32_t kObjThrough = 1;
@@ -145,9 +175,24 @@ struct PadInfo {
 	bool hasHole  = false;
 };
 
+struct RawTrace {
+	BRDPoint p1;
+	BRDPoint p2;
+	float width = 5.0f;
+	int32_t net = -1;
+};
+
+struct RawVia {
+	BRDPoint pos;
+	float radius = 5.0f;
+	int32_t net  = -1;
+};
+
 struct LayerData {
+	std::string name;
 	uint32_t layerType = 0;
 	std::vector<PadInfo> pads;
+	std::vector<RawTrace> traces;
 };
 
 uint32_t detectObjectType(Cursor &cur) {
@@ -158,29 +203,69 @@ uint32_t detectObjectType(Cursor &cur) {
 	return 0;
 }
 
-void skipLines(Cursor &cur, uint32_t shapeCount) {
+void parseLines(Cursor &cur, uint32_t shapeCount, const std::vector<double> &shapeRadii, std::vector<RawTrace> *outTraces) {
 	uint32_t count = cur.readU32();
 	if (count == 0) return;
 	require(cur.readU32() == 0, "expected 0 marker before lines");
 	require(count <= cur.remaining() / 24, "line count exceeds file size");
+	if (outTraces) outTraces->reserve(outTraces->size() + count);
 	for (uint32_t i = 0; i < count; ++i) {
-		cur.skip(4); // net
+		int32_t net    = cur.readS32();
 		uint32_t dcode = cur.readU32();
 		require(dcode >= 10 && (dcode - 10) < shapeCount, "line dcode out of range");
-		cur.skip(16); // start, end
+		Vec2 start = cur.readVec2();
+		Vec2 end   = cur.readVec2();
+		if (outTraces) {
+			RawTrace t;
+			t.p1    = toPoint(start);
+			t.p2    = toPoint(end);
+			t.width = static_cast<float>(shapeRadii[dcode - 10] * 2.0);
+			t.net   = net;
+			outTraces->push_back(t);
+		}
 	}
 }
 
-void skipArcs(Cursor &cur, uint32_t shapeCount) {
+void parseArcs(Cursor &cur, uint32_t shapeCount, const std::vector<double> &shapeRadii, std::vector<RawTrace> *outTraces) {
 	uint32_t count = cur.readU32();
 	if (count == 0) return;
 	require(cur.readU32() == 0, "expected 0 marker before arcs");
 	require(count <= cur.remaining() / 28, "arc count exceeds file size");
+	static const double kDegToRad = 3.14159265358979323846 / 180.0;
 	for (uint32_t i = 0; i < count; ++i) {
-		cur.skip(4); // net
+		int32_t net    = cur.readS32();
 		uint32_t dcode = cur.readU32();
 		require(dcode >= 10 && (dcode - 10) < shapeCount, "arc dcode out of range");
-		cur.skip(20); // pos, radius, startAngle, sweepAngle
+		Vec2 center      = cur.readVec2();
+		int32_t radius   = cur.readS32();
+		float startAngle = cur.readFloat();
+		float sweepAngle = cur.readFloat();
+		if (outTraces && radius > 0 && std::fabs(sweepAngle) > 0.01f) {
+			double cx    = static_cast<double>(center.x) / 100.0;
+			double cy    = static_cast<double>(center.y) / 100.0;
+			double r     = static_cast<double>(radius) / 100.0;
+			float width  = static_cast<float>(shapeRadii[dcode - 10] * 2.0);
+			int steps    = static_cast<int>(std::ceil(std::fabs(sweepAngle) / 15.0));
+			steps        = std::max(2, std::min(32, steps));
+			double a0    = static_cast<double>(startAngle) * kDegToRad;
+			double da    = (static_cast<double>(sweepAngle) * kDegToRad) / steps;
+			BRDPoint prv(static_cast<int>(std::lround(cx + r * std::cos(a0))),
+			             static_cast<int>(std::lround(cy + r * std::sin(a0))));
+			for (int s = 1; s <= steps; ++s) {
+				double a = a0 + da * s;
+				BRDPoint nxt(static_cast<int>(std::lround(cx + r * std::cos(a))),
+				             static_cast<int>(std::lround(cy + r * std::sin(a))));
+				if (nxt != prv) {
+					RawTrace t;
+					t.p1    = prv;
+					t.p2    = nxt;
+					t.width = width;
+					t.net   = net;
+					outTraces->push_back(t);
+					prv = nxt;
+				}
+			}
+		}
 	}
 }
 
@@ -210,9 +295,11 @@ void skipSurfaces(Cursor &cur) {
 	}
 }
 
-void parseLogicLayer(Cursor &cur, uint32_t layerType, LayerData &out) {
-	out.layerType = layerType;
-	const bool keepPads = (layerType == kLayerTop || layerType == kLayerBottom);
+void parseLogicLayer(Cursor &cur, const std::string &layerName, uint32_t layerType, LayerData &out) {
+	out.name             = layerName;
+	out.layerType        = layerType;
+	const bool keepPads  = (layerType == kLayerTop || layerType == kLayerBottom);
+	const bool keepTrace = isCopperLayerType(layerType);
 
 	// Shapes (maxDCode is count + 10 when non-zero)
 	uint32_t maxDCode = cur.readU32();
@@ -222,7 +309,7 @@ void parseLogicLayer(Cursor &cur, uint32_t layerType, LayerData &out) {
 		require(shapeCount <= cur.remaining() / 24, "shape count exceeds file size");
 
 		std::vector<double> shapeRadii;
-		if (keepPads) shapeRadii.reserve(shapeCount);
+		if (keepPads || keepTrace) shapeRadii.reserve(shapeCount);
 
 		for (uint32_t i = 0; i < shapeCount; ++i) {
 			require(cur.readU32() == 1, "expected 1 marker at start of shape");
@@ -262,7 +349,7 @@ void parseLogicLayer(Cursor &cur, uint32_t layerType, LayerData &out) {
 					throw std::runtime_error("unrecognized shape type");
 			}
 
-			if (keepPads) {
+			if (keepPads || keepTrace) {
 				double sx = static_cast<double>(size.x) / 100.0;
 				double sy = static_cast<double>(size.y) / 100.0;
 				double d  = (sx > 0.0 && sy > 0.0) ? std::min(sx, sy) : std::max(sx, sy);
@@ -315,14 +402,15 @@ void parseLogicLayer(Cursor &cur, uint32_t layerType, LayerData &out) {
 			}
 		}
 
-		skipLines(cur, shapeCount);
-		skipArcs(cur, shapeCount);
+		std::vector<RawTrace> *traceOut = keepTrace ? &out.traces : nullptr;
+		parseLines(cur, shapeCount, shapeRadii, traceOut);
+		parseArcs(cur, shapeCount, shapeRadii, traceOut);
 		skipSurfaces(cur);
 
 		if (orderFlag == 2) {
 			cur.skip(16);
-			skipLines(cur, shapeCount);
-			skipArcs(cur, shapeCount);
+			parseLines(cur, shapeCount, shapeRadii, traceOut);
+			parseArcs(cur, shapeCount, shapeRadii, traceOut);
 			require(cur.readU32() == 0, "expected 0 trailer after extra layer data");
 		}
 	}
@@ -387,16 +475,24 @@ void parseLogicLayer(Cursor &cur, uint32_t layerType, LayerData &out) {
 	}
 }
 
-void parseThroughLayer(Cursor &cur, bool isOutlineLayer, std::vector<std::pair<BRDPoint, BRDPoint>> &rawOutline) {
+void parseThroughLayer(Cursor &cur,
+                       bool isOutlineLayer,
+                       bool isDrillLayer,
+                       std::vector<std::pair<BRDPoint, BRDPoint>> &rawOutline,
+                       std::vector<RawVia> &rawVias) {
 	require(cur.readU32() == 0 && cur.readU32() == 0, "expected zero header in through layer");
 	uint32_t toolCount = cur.readU32();
 	if (toolCount == 0) return; // empty through layer (common on Lenovo/LCFC boards)
 	toolCount -= 1;
 	require(toolCount <= cur.remaining() / 29, "tool count exceeds file size");
+	std::vector<float> toolDiameters;
+	if (isDrillLayer) toolDiameters.reserve(toolCount);
 	for (uint32_t i = 0; i < toolCount; ++i) {
 		cur.readBool8();
 		cur.readBool8();
-		cur.skip(27); // size(4) + data5(20) + data3(3)
+		uint32_t toolSize = cur.readU32();
+		cur.skip(23); // data5(20) + data3(3)
+		if (isDrillLayer) toolDiameters.push_back(static_cast<float>(toolSize) / 100.0f);
 	}
 	require(cur.readU8() == 0, "expected 0 after through-layer tools");
 	uint32_t drillCount = cur.readU32();
@@ -407,7 +503,20 @@ void parseThroughLayer(Cursor &cur, bool isOutlineLayer, std::vector<std::pair<B
 	for (uint32_t i = 0; i < drillCount; ++i) {
 		uint8_t code = cur.readU8();
 		if (code == 0x08) {
-			cur.skip(16); // DrillHole: net, tool, pos
+			int32_t net   = cur.readS32();
+			uint32_t tool = cur.readU32();
+			Vec2 pos      = cur.readVec2();
+			if (isDrillLayer) {
+				float radius = 5.0f;
+				if (tool >= 1 && tool <= toolDiameters.size() && toolDiameters[tool - 1] > 0.0f) {
+					radius = toolDiameters[tool - 1] * 0.5f;
+				}
+				RawVia v;
+				v.pos    = toPoint(pos);
+				v.radius = radius;
+				v.net    = net;
+				rawVias.push_back(v);
+			}
 		} else if (code == 0x0A || code == 0x0B) {
 			cur.skip(8); // net, tool
 			Vec2 begin = cur.readVec2();
@@ -561,6 +670,7 @@ TVWFile::TVWFile(std::vector<char> &buf) {
 
 		std::vector<LayerData> layers(layerCount);
 		std::vector<std::pair<BRDPoint, BRDPoint>> rawOutline;
+		std::vector<RawVia> rawVias;
 		int topIdx = -1;
 		int botIdx = -1;
 
@@ -575,12 +685,13 @@ TVWFile::TVWFile(std::vector<char> &buf) {
 			cur.skip(8); // PadColor, LineColor
 
 			if (objType == kObjLogic) {
-				parseLogicLayer(cur, layerType, layers[li]);
+				parseLogicLayer(cur, layerName, layerType, layers[li]);
 				if (layerType == kLayerTop) topIdx = static_cast<int>(li);
 				else if (layerType == kLayerBottom) botIdx = static_cast<int>(li);
 			} else {
 				const bool isOutline = (layerType == kLayerRoul) || isOutlineName(layerName) || isOutlineName(initName);
-				parseThroughLayer(cur, isOutline, rawOutline);
+				const bool isDrill   = (layerType == kLayerDrill);
+				parseThroughLayer(cur, isOutline, isDrill, rawOutline, rawVias);
 			}
 		}
 
@@ -758,6 +869,45 @@ TVWFile::TVWFile(std::vector<char> &buf) {
 			format.push_back({bmax.x, bmax.y});
 			format.push_back({bmin.x, bmax.y});
 			format.push_back({bmin.x, bmin.y});
+		}
+
+		// Resolve copper layer traces and vias against the net table.
+		size_t innerIdx = 0;
+		for (const auto &ld : layers) {
+			if (!isCopperLayerType(ld.layerType) || ld.traces.empty()) continue;
+			BRDCopperLayer cl;
+			cl.name      = ld.name.empty() ? ("Layer_" + std::to_string(copper_layers.size())) : ld.name;
+			cl.is_top    = (ld.layerType == kLayerTop);
+			cl.is_bottom = (ld.layerType == kLayerBottom);
+			cl.color     = defaultLayerColor(ld.layerType, innerIdx);
+			if (!cl.is_top && !cl.is_bottom) ++innerIdx;
+			cl.traces.reserve(ld.traces.size());
+			for (const auto &rt : ld.traces) {
+				BRDTrace t;
+				t.p1    = rt.p1;
+				t.p2    = rt.p2;
+				t.width = rt.width;
+				if (rt.net >= 0 && static_cast<size_t>(rt.net) < netPtrs.size()) {
+					t.net = netPtrs[rt.net];
+				} else {
+					t.net = "UNCONNECTED";
+				}
+				cl.traces.push_back(t);
+			}
+			copper_layers.push_back(std::move(cl));
+		}
+
+		vias.reserve(rawVias.size());
+		for (const auto &rv : rawVias) {
+			BRDVia v;
+			v.pos    = rv.pos;
+			v.radius = rv.radius;
+			if (rv.net >= 0 && static_cast<size_t>(rv.net) < netPtrs.size()) {
+				v.net = netPtrs[rv.net];
+			} else {
+				v.net = "UNCONNECTED";
+			}
+			vias.push_back(v);
 		}
 
 		num_parts  = static_cast<unsigned int>(parts.size());
