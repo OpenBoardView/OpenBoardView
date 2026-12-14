@@ -498,12 +498,14 @@ void skipFixtureRegistry(Cursor &cur) {
 	}
 }
 
-void skipPostFixtureBlock(Cursor &cur) {
+void skipPostFixtureBlock(Cursor &cur, uint32_t formatSize1) {
 	cur.skip(24); // P1, P2, TopRight(8), P3, P4
 	cur.readBool8();
 	cur.readBool8();
 	cur.skip(18); // P5, P6, P7x[4]
-	for (int i = 0; i < 6; ++i) cur.readBool8();
+	// Version 21 (e.g. Gigabyte/Landrex) has 4 flags here; version 22 (Lenovo/LCFC) has 6.
+	const int flagCount = (formatSize1 <= 21) ? 4 : 6;
+	for (int i = 0; i < flagCount; ++i) cur.readBool8();
 	cur.skip(18); // P8..P11, P12, P13
 }
 
@@ -585,14 +587,13 @@ TVWFile::TVWFile(std::vector<char> &buf) {
 			netPtrs.push_back(intern(cur.readString()));
 		}
 
-		// Post-netlist probe/fixture sections (known for Size1 == 22; older/vendor
-		// variants such as Gigabyte Size1 == 21 differ here).
+		// Post-netlist probe/fixture sections.
 		try {
 			skipProbeRegistry(cur);
 			skipFixtureRegistry(cur);
-			skipPostFixtureBlock(cur);
+			skipPostFixtureBlock(cur, formatSize1);
 		} catch (const std::exception &e) {
-			if (formatSize1 != 22) {
+			if (formatSize1 != 21 && formatSize1 != 22) {
 				throw std::runtime_error("unsupported TVW format variant (version " + std::to_string(formatSize1) +
 				                         ", customer '" + customer + "'): " + e.what());
 			}
