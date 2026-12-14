@@ -3,6 +3,7 @@
 #include <SDL.h>
 
 #include "Annotations.h"
+#include "platform.h"
 
 void Annotations::SetFilename(const std::string &f) {
 	filename = f;
@@ -54,12 +55,16 @@ bool Annotations::Open(bool create) {
 
 	if (create) {
 		flags |= SQLITE_OPEN_CREATE;
+	} else if (!filesystem::exists(sqlfn)) {
+		SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "Annotations database %s does not exist yet", sqlfn.c_str());
+		return false;
 	}
 
 	int r = sqlite3_open_v2(sqlfn.c_str(), &sqldb, flags, NULL);
 
 	if (r != SQLITE_OK) {
 		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Annotations database %s could not be opened: %s", sqlfn.c_str(), sqlite3_errmsg(sqldb));
+		sqlite3_close(sqldb);
 		sqldb = nullptr;
 		return false;
 	}
