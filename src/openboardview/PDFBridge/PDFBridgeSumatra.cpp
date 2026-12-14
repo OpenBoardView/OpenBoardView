@@ -215,8 +215,8 @@ bool PDFBridgeSumatra::ExecuteDDECommand(std::wstring ddeCmd) {
 void PDFBridgeSumatra::OpenDocument(const PDFFile &pdfFile) {
 	auto pdfPath = pdfFile.getPath();
 
-	if (!filesystem::exists(pdfPath)) { // PDF file does not exist, do not attempt to load
-		SDL_LogError(SDL_LOG_CATEGORY_ERROR, "PDFBridgeSumatra PDF file '%s' does not exist", pdfPath.string().c_str());
+	if (pdfPath.empty() || !filesystem::exists(pdfPath)) { // PDF file does not exist, do not attempt to load
+		SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "PDFBridgeSumatra: PDF file '%s' does not exist", pdfPath.string().c_str());
 		return;
 	}
 	this->pdfPathString = filesystem::canonical(pdfPath).wstring();
