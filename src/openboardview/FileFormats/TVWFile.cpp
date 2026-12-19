@@ -466,8 +466,16 @@ void skipProbeRegistry(Cursor &cur) {
 				skipFixtureData(cur);
 				cur.skip(16); // V3, V4
 				uint32_t box2Count = cur.readU32();
-				require(box2Count <= cur.remaining() / 44, "probe box2 count exceeds file size");
-				cur.skip(static_cast<size_t>(box2Count) * 44); // DoubleBox32
+				require(box2Count <= cur.remaining() / 12, "probe box2 count exceeds file size");
+				for (uint32_t bi = 0; bi < box2Count; ++bi) {
+					cur.skip(4); // tag
+					uint32_t n1 = cur.readU32();
+					require(n1 <= cur.remaining() / 8, "probe box2 point count exceeds file size");
+					cur.skip(static_cast<size_t>(n1) * 8);
+					uint32_t n2 = cur.readU32();
+					require(n2 <= cur.remaining() / 8, "probe box2 point count exceeds file size");
+					cur.skip(static_cast<size_t>(n2) * 8);
+				}
 			}
 			cur.skip(4); // tail.tag
 			cur.readBool8();
@@ -479,20 +487,24 @@ void skipProbeRegistry(Cursor &cur) {
 }
 
 void skipFixtureRegistry(Cursor &cur) {
-	require(cur.readU32() == 0 && cur.readU32() == 7874, "invalid fixture registry header");
+	uint32_t vendorCount = cur.readU32();
+	require(vendorCount <= cur.remaining(), "fixture vendor count exceeds file size");
+	for (uint32_t i = 0; i < vendorCount; ++i) cur.skipString();
+	require(cur.readU32() == 7874, "invalid fixture registry header");
 	for (uint32_t i = 0; i < 8; ++i) cur.skipString();
 	for (int side = 0; side < 2; ++side) {
 		require(cur.readU32() == 3, "invalid fixture setting tag");
 		cur.skipString();
 		require(cur.readU32() == 0, "invalid fixture setting param");
 		uint32_t variantCount = cur.readU32();
-		require(variantCount <= cur.remaining() / 40, "fixture variant count exceeds file size");
+		require(variantCount <= cur.remaining() / 3, "fixture variant count exceeds file size");
 		for (uint32_t i = 0; i < variantCount; ++i) {
 			cur.skipString();
 			cur.skipString();
-			cur.readBool8();
-			cur.readBool8();
-			skipFixtureData(cur);
+			if (cur.readBool8()) {
+				cur.readBool8();
+				skipFixtureData(cur);
+			}
 		}
 		cur.skip(8); // workspaceSize
 	}
@@ -626,76 +638,101 @@ TVWFile::TVWFile(std::vector<char> &buf) {
 				cur.skipString(); // serial
 				require(cur.readU32() == 0, "expected 0 after part serial");
 			}
-			uint32_t pinCount  = cur.readU32();
-			uint32_t partLayer = cur.readU32();
-			require(cur.readU32() == 0, "expected 0 after part layer");
-			require(pinCount <= cur.remaining() / 17, "pin count exceeds file size");
+			uint32_t pinCount1 = cur.readU32();
+			uint32_t layer1    = (pinCount1 > 0) ? cur.readU32() : 0;
+			require(pinCount1 <= cur.remaining() / 17, "pin count exceeds file size");
 
-			const bool isTop = (static_cast<int>(partLayer) == topIdx);
-			const bool isBot = (static_cast<int>(partLayer) == botIdx);
-			if (!isTop && !isBot) {
-				for (uint32_t k = 0; k < pinCount; ++k) {
-					cur.skip(4); // handle
-					require(cur.readU32() == 0, "expected 0 in pin");
-					cur.skip(4); // id
-					cur.skipString();
-					require(cur.readU32() == 0, "expected 0 at end of pin");
-				}
-				continue;
-			}
+			const bool isTop1 = (pinCount1 > 0) && (static_cast<int>(layer1) == topIdx);
+			const bool isBot1 = (pinCount1 > 0) && (static_cast<int>(layer1) == botIdx);
 
-			const std::vector<PadInfo> &layerPads = layers[partLayer].pads;
-
+			bool hasAddedPart      = false;
+			unsigned int partIndex = 0;
 			BRDPart bp;
-			bp.name          = intern(name);
-			bp.part_type     = BRDPartType::SMD;
-			bp.mounting_side = isTop ? BRDPartMountingSide::Top : BRDPartMountingSide::Bottom;
-			bp.p1            = toPoint(bboxMin);
-			bp.p2            = toPoint(bboxMax);
+			bp.name      = intern(name);
+			bp.part_type = BRDPartType::SMD;
+			bp.p1        = toPoint(bboxMin);
+			bp.p2        = toPoint(bboxMax);
 			if (!value.empty()) bp.mfgcode = std::move(value);
 			else if (!desc.empty()) bp.mfgcode = std::move(desc);
 
-			const unsigned int partIndex = static_cast<unsigned int>(parts.size()) + 1;
-			for (uint32_t k = 0; k < pinCount; ++k) {
-				uint32_t handle = cur.readU32();
-				require(cur.readU32() == 0, "expected 0 in pin");
-				cur.skip(4); // id
-				std::string pinName = cur.readString();
-				require(cur.readU32() == 0, "expected 0 at end of pin");
-
-				BRDPin bpin;
-				bpin.part = partIndex;
-				bpin.side = isTop ? BRDPinSide::Top : BRDPinSide::Bottom;
-				bpin.snum = intern(pinName);
-				bpin.name = bpin.snum;
-
-				const uint32_t padIdx = handle / 8;
-				if (padIdx < layerPads.size()) {
-					const PadInfo &pad = layerPads[padIdx];
-					bpin.pos           = toPoint(pad.pos);
-					if (pad.net >= 0 && static_cast<size_t>(pad.net) < netPtrs.size()) {
-						bpin.net = netPtrs[pad.net];
-					} else {
-						bpin.net = "UNCONNECTED";
+			auto readPinGroup = [&](uint32_t count, uint32_t layerIdx, bool isTop, bool isBot) {
+				if (!isTop && !isBot) {
+					for (uint32_t k = 0; k < count; ++k) {
+						require(cur.readU32() == 0, "expected 0 at start of pin");
+						cur.skip(4); // handle
+						require(cur.readU32() == 0, "expected 0 in pin");
+						cur.skip(4); // id
+						cur.skipString();
 					}
-					if (pad.hasHole) {
-						bp.part_type = BRDPartType::ThroughHole;
-					}
-					bpin.radius = pad.radius;
-				} else {
-					bpin.pos = toPoint(pos);
-					bpin.net = "UNCONNECTED";
+					return;
+				}
+				if (!hasAddedPart) {
+					bp.mounting_side = isTop ? BRDPartMountingSide::Top : BRDPartMountingSide::Bottom;
+					partIndex        = static_cast<unsigned int>(parts.size()) + 1;
+					hasAddedPart     = true;
+				} else if ((isTop && bp.mounting_side == BRDPartMountingSide::Bottom) ||
+				           (isBot && bp.mounting_side == BRDPartMountingSide::Top)) {
+					bp.mounting_side = BRDPartMountingSide::Both;
 				}
 
-				bmin.x = std::min(bmin.x, bpin.pos.x);
-				bmin.y = std::min(bmin.y, bpin.pos.y);
-				bmax.x = std::max(bmax.x, bpin.pos.x);
-				bmax.y = std::max(bmax.y, bpin.pos.y);
-				pins.push_back(bpin);
+				const std::vector<PadInfo> &layerPads = layers[layerIdx].pads;
+				for (uint32_t k = 0; k < count; ++k) {
+					require(cur.readU32() == 0, "expected 0 at start of pin");
+					uint32_t handle = cur.readU32();
+					require(cur.readU32() == 0, "expected 0 in pin");
+					cur.skip(4); // id
+					std::string pinName = cur.readString();
+
+					BRDPin bpin;
+					bpin.part = partIndex;
+					bpin.side = isTop ? BRDPinSide::Top : BRDPinSide::Bottom;
+					bpin.snum = intern(pinName);
+					bpin.name = bpin.snum;
+
+					const uint32_t padIdx = handle / 8;
+					if (padIdx < layerPads.size()) {
+						const PadInfo &pad = layerPads[padIdx];
+						bpin.pos           = toPoint(pad.pos);
+						if (pad.net >= 0 && static_cast<size_t>(pad.net) < netPtrs.size()) {
+							bpin.net = netPtrs[pad.net];
+						} else {
+							bpin.net = "UNCONNECTED";
+						}
+						if (pad.hasHole) {
+							bp.part_type = BRDPartType::ThroughHole;
+						}
+						bpin.radius = pad.radius;
+					} else {
+						bpin.pos = toPoint(pos);
+						bpin.net = "UNCONNECTED";
+					}
+
+					bmin.x = std::min(bmin.x, bpin.pos.x);
+					bmin.y = std::min(bmin.y, bpin.pos.y);
+					bmax.x = std::max(bmax.x, bpin.pos.x);
+					bmax.y = std::max(bmax.y, bpin.pos.y);
+					pins.push_back(bpin);
+				}
+			};
+
+			if (pinCount1 > 0) {
+				readPinGroup(pinCount1, layer1, isTop1, isBot1);
 			}
 
-			bp.end_of_pins = static_cast<unsigned int>(pins.size());
-			parts.push_back(std::move(bp));
+			// Optional second pin group (e.g. double-sided PCIe edge connectors with pins on both top & bottom).
+			uint32_t pinCount2 = cur.readU32();
+			if (pinCount2 > 0) {
+				uint32_t layer2 = cur.readU32();
+				require(pinCount2 <= cur.remaining() / 17, "secondary pin count exceeds file size");
+				const bool isTop2 = (static_cast<int>(layer2) == topIdx);
+				const bool isBot2 = (static_cast<int>(layer2) == botIdx);
+				readPinGroup(pinCount2, layer2, isTop2, isBot2);
+			}
+
+			if (hasAddedPart) {
+				bp.end_of_pins = static_cast<unsigned int>(pins.size());
+				parts.push_back(std::move(bp));
+			}
 		}
 
 		// Keep only outline segments near the populated board area; some files carry
