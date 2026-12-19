@@ -223,6 +223,44 @@ BRDBoard::BRDBoard(const BRDFileBase * const boardFile)
 		nets_.push_back(net.second);
 	}
 
+	// Populate copper layers and vias
+	{
+		copper_layers_.reserve(m_file->copper_layers.size());
+		for (const auto &srcLayer : m_file->copper_layers) {
+			CopperLayer layer;
+			layer.name      = srcLayer.name;
+			layer.color     = srcLayer.color;
+			layer.is_top    = srcLayer.is_top;
+			layer.is_bottom = srcLayer.is_bottom;
+			layer.visible   = srcLayer.is_top || srcLayer.is_bottom;
+			layer.traces.reserve(srcLayer.traces.size());
+			for (const auto &t : srcLayer.traces) {
+				TraceSegment seg;
+				seg.p1    = Point(t.p1.x, t.p1.y);
+				seg.p2    = Point(t.p2.x, t.p2.y);
+				seg.width = t.width;
+				if (t.net && t.net[0] != '\0') {
+					auto it = net_map.find(t.net);
+					if (it != net_map.end()) seg.net = it->second.get();
+				}
+				layer.traces.push_back(seg);
+			}
+			copper_layers_.push_back(std::move(layer));
+		}
+
+		vias_.reserve(m_file->vias.size());
+		for (const auto &v : m_file->vias) {
+			CopperVia via;
+			via.pos    = Point(v.pos.x, v.pos.y);
+			via.radius = v.radius;
+			if (v.net && v.net[0] != '\0') {
+				auto it = net_map.find(v.net);
+				if (it != net_map.end()) via.net = it->second.get();
+			}
+			vias_.push_back(via);
+		}
+	}
+
 	// Sort components by name
 	sort(begin(components_), end(components_), [](const std::shared_ptr<Component> &lhs, const std::shared_ptr<Component> &rhs) {
 		return lhs->name < rhs->name;
@@ -249,6 +287,14 @@ SharedVector<Point> &BRDBoard::OutlinePoints() {
 
 std::vector<std::pair<Point, Point>> &BRDBoard::OutlineSegments() {
 	return outline_segments_;
+}
+
+std::vector<CopperLayer> &BRDBoard::CopperLayers() {
+	return copper_layers_;
+}
+
+std::vector<CopperVia> &BRDBoard::Vias() {
+	return vias_;
 }
 
 Board::EBoardType BRDBoard::BoardType() {

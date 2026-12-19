@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -85,6 +86,27 @@ struct BRDNail {
 	const char *net = "UNCONNECTED";
 };
 
+struct BRDTrace {
+	BRDPoint p1;
+	BRDPoint p2;
+	float width     = 5.0f;
+	const char *net = "UNCONNECTED";
+};
+
+struct BRDVia {
+	BRDPoint pos;
+	float radius    = 5.0f;
+	const char *net = "UNCONNECTED";
+};
+
+struct BRDCopperLayer {
+	std::string name;
+	uint32_t color = 0x8800AA00; // ImGui ABGR
+	bool is_top    = false;
+	bool is_bottom = false;
+	std::vector<BRDTrace> traces;
+};
+
 class BRDFileBase {
   public:
 	unsigned int num_format = 0;
@@ -97,6 +119,8 @@ class BRDFileBase {
 	std::vector<BRDPart> parts;
 	std::vector<BRDPin> pins;
 	std::vector<BRDNail> nails;
+	std::vector<BRDCopperLayer> copper_layers;
+	std::vector<BRDVia> vias;
 
 	bool valid = false;
 	std::string error_msg = "";

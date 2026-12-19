@@ -33,6 +33,7 @@ enum DrawChannel {
 	kChannelImages = 0,
 	kChannelFill,
 	kChannelPolylines,
+	kChannelTraces,
 	kChannelPins,
 	kChannelText,
 	kChannelAnnotations,
@@ -166,6 +167,12 @@ struct BoardView {
 	// Annotation layer specific
 	bool m_annotationsVisible = true;
 
+	// Copper trace & via overlay
+	bool m_showCopperTraces         = true;
+	bool m_showVias                 = true;
+	bool m_highlightTracesAllLayers = true;
+	const Net *m_netSelected        = nullptr;
+
 	// Do a hacky thing (memcpy the window draw list) to save us from rerendering
 	// the board
 	// The app will crash or break if this flag is not set when it should be.
@@ -201,6 +208,8 @@ struct BoardView {
 	void DrawOutline(ImDrawList *draw);
 	void DrawOutlinePoints(ImDrawList *draw);
 	void DrawOutlineSegments(ImDrawList *draw);
+	void DrawCopperTraces(ImDrawList *draw);
+	const Net *FindTraceNetAt(const ImVec2 &screenPos);
 	void DrawPins(ImDrawList *draw);
 	void DrawParts(ImDrawList *draw);
 	void DrawBoard();
